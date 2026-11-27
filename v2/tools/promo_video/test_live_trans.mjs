@@ -53,9 +53,12 @@ await start();
 check('エンジン起動', await p.evaluate(() => window.jimakuApp.engine.running));
 check('liveAvailable（モック Chrome 翻訳）', await p.evaluate(() => window.jimakuApp.engine.translator.liveAvailable));
 
-// 1. 既定（オフ）：途中は訳さない・確定後だけ
+// 0. 既定はオン（2026-11-27 西村指示）
+check('0 既定：逐次翻訳はオン', await p.evaluate(() => window.jimakuApp.S.transLive) === true);
+
+// 1. オフ：途中は訳さない・確定後だけ
 {
-  await reset();
+  await setLive(false); await reset();
   const { ok, seen } = await sayAndWatch(TEXT);
   await p.waitForTimeout(400);
   const s = await shown(); const n = await p.evaluate(() => window.__tl.calls.length);
