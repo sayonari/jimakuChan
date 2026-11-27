@@ -9,7 +9,11 @@
    - 収録 v2/tools/promo_video/capture_live.mjs（**未コミット**）．認識は fake_sr，翻訳は実機 Chrome の内蔵翻訳で全ての途中の文を訳した結果（build/live/dict.json）を再生
    - 実機の翻訳結果は，Chrome 拡張でページ内 JS を実行 → 127.0.0.1 の一時受け口（build/live/recv.py）へ POST して取得
    - 表示モードに入るのは #btnDisplayMode，戻るのは Esc（ボタンは入る専用）
-3. 未実施：README・「困ったときは」への追記，OBS 実機での見え方の確認
+3. 逐次翻訳の既定をオンに変更（先生指示）→ push 84bee53（Ver 2026.11.27 20:17）・Pages 反映済
+   - presets.js：DEFAULTS.transLive=true ＋ defaultsRev 3（保存済みの transLive:false を一度だけ true にそろえる．その後に利用者がオフにした分は尊重）
+   - テスト：test_live_trans.mjs（既定オンに合わせて修正）・test_live_default.mjs（新規・既存・オフ後の再読み込み）ALL PASS
+   - push 後の Pages 反映待ちは約 1 分．先生は急いでいたので，push 完了をまず伝えてから反映確認する
+4. 未実施：README・「困ったときは」への追記（既定オンである旨も），OBS 実機での見え方の確認
 
 ---
 （以下は 2026-10-14 の引き継ぎ．「次にやること」「注意」は引き続き有効）
