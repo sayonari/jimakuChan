@@ -77,6 +77,22 @@
       return { lang: dst, text: '', ok: false, via: 'none', error: lastErr ? (lastErr.message || String(lastErr)) : 'no-method' };
     }
 
+    /** 逐次翻訳（話している途中の文）に使えるか：PC 内で動く Chrome 内蔵翻訳のときだけ．GAS は回数制限があるので使わない */
+    get liveAvailable() { return this.method === 'chrome' && this.chromeAvailable; }
+
+    /** 途中結果の翻訳：Chrome 内蔵のみ・GAS へは回さない・回数に数えない・状態表示もしない（失敗は ok:false で返すだけ） */
+    async translateLive(text, src, targets) {
+      if (!this.liveAvailable || !text) return [];
+      const cSrc = this._chrome.normalizeLanguageCode(src);
+      const active = targets.map((t, i) => ({ t, i })).filter(x => x.t && x.t !== 'none');
+      return Promise.all(active.map(async x => {
+        const cDst = this._chrome.normalizeLanguageCode(x.t);
+        if (cSrc === cDst || gasNormalize(src) === gasNormalize(x.t)) return { lang: x.t, slot: x.i, text, ok: true, via: 'same' };
+        try { return { lang: x.t, slot: x.i, text: await this._chrome.translate(text, cSrc, cDst), ok: true, via: 'chrome' }; }
+        catch (e) { return { lang: x.t, slot: x.i, text: '', ok: false, via: 'none', error: e && e.message }; }
+      }));
+    }
+
     /** 複数言語へ並列翻訳 */
     async translateAll(text, src, targets) {
       const active = targets.map((t, i) => ({ t, i })).filter(x => x.t && x.t !== 'none');

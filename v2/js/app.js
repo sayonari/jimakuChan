@@ -29,7 +29,7 @@
     speechTimer: null, transTimer: null, speechTimerStart: 0, transTimerStart: 0, barRAF: null,
     popup: null, bc: null,
     mic: window.JimakuMic ? new window.JimakuMic() : null, trackSupported: null, micOpenGen: 0,   // trackSupported: start(track) 対応可否（null=未判定）
-    interimThrottle: 0, interimTrail: null, muted: false, loudTimer: null, lastLv: 0, loudSent: -1, loudAt: 0,
+    interimThrottle: [0, 0, 0, 0], interimTrail: [null, null, null, null], muted: false, loudTimer: null, lastLv: 0, loudSent: -1, loudAt: 0,
     shown: [0, 1, 2, 3].map(() => ({ text: '', interim: '' })),   // 各行の現在の表示内容（再送・OBS 同期用）
   };
   try { engine.bc = new BroadcastChannel('jimakuChan'); } catch (e) {}
@@ -148,14 +148,15 @@
     const msg = { type: 'text', slot, text, interim, animate, replace };   // replace: 再送・タイトル用の目印（表示側では通常の置き換えと同じ）
     engine.shown[slot] = { text, interim };
     sendLocal(msg);
-    // OBS: 途中結果は間引く（ただし最後の状態は必ず届くよう，間引いた分は少し後に送り直す）
+    // OBS: 途中結果は間引く（ただし最後の状態は必ず届くよう，間引いた分は少し後に送り直す）．
+    // 間引きは行ごと：逐次翻訳では翻訳行にも途中結果が流れるので，別の行の送り直しを打ち消さないようにする
     const now = Date.now();
-    clearTimeout(engine.interimTrail); engine.interimTrail = null;
-    if (interim && now - engine.interimThrottle < 120) {
-      engine.interimTrail = setTimeout(() => { engine.interimTrail = null; const cur = engine.shown[slot]; engine.interimThrottle = Date.now(); sendObs({ type: 'text', slot, text: cur.text, interim: cur.interim, animate: false, replace: true }); }, 130);
+    clearTimeout(engine.interimTrail[slot]); engine.interimTrail[slot] = null;
+    if (interim && now - engine.interimThrottle[slot] < 120) {
+      engine.interimTrail[slot] = setTimeout(() => { engine.interimTrail[slot] = null; const cur = engine.shown[slot]; engine.interimThrottle[slot] = Date.now(); sendObs({ type: 'text', slot, text: cur.text, interim: cur.interim, animate: false, replace: true }); }, 130);
       return;
     }
-    engine.interimThrottle = now;
+    engine.interimThrottle[slot] = now;
     sendObs(msg);
     // テキストソース（任意）
     const name = S.obs.textSources && S.obs.textSources[slot];
@@ -202,6 +203,7 @@
     engine.transTimer = setTimeout(() => { engine.transTimer = null; clearLines([1, 2, 3]); }, S.timer);
     tickBars();
   }
+  function stopTransTimer() { clearTimeout(engine.transTimer); engine.transTimer = null; setBar('#barTrans', '#barTransT', 0, ''); }
   function setBar(bar, txt, pct, label) { $(bar).style.width = pct + '%'; $(txt).textContent = label; }
   function tickBars() {
     cancelAnimationFrame(engine.barRAF);
@@ -321,24 +323,78 @@
     return R;
   }
   function onInterim(text) {
-    const shown = filt(engine.filterRecog, applyReplace(tidy(text)));
+    const replaced = applyReplace(tidy(text));
+    const shown = filt(engine.filterRecog, replaced);
     engine.interim = shown;
     if (!shown) return;
     endWelcome();
     if (engine.speechTimer) stopSpeechTimer();      // 話している間は消さない
     showLine(0, '', shown, false);                    // 途中結果だけを表示（前の文は消す）
+    liveQueue(replaced);                              // 逐次翻訳（オンのときだけ）
   }
+
+  // ---- 逐次翻訳：話している途中の文も訳して，翻訳行を「途中結果」として書き換えていく ----
+  // 認識の途中結果は 1 秒に何度も来るので，翻訳は同時に 1 本だけ走らせ，待っている間に来た分は最新の 1 つだけ残す（古い途中結果は訳さない）．
+  // 確定したら onFinal が今までどおり全文を訳し直して置き換える．確定・停止・ミュートの時点で走っていた途中の訳は捨てる（gen で判定）
+  // 翻訳行の書き換えが速すぎると読めないので，更新間隔（S.transLiveInterval，既定 1 秒）より短い間隔では訳さない．
+  // 複数言語は 1 回分をまとめて訳し，同じ瞬間にそろって書き換える（言語ごとに表示の仕方が変わらないように）．
+  // 重さの抑え方：(1) 開始間隔は更新間隔以上（下限 250ms）(2) 前の翻訳にかかった時間と同じだけ休んでから次を始める
+  // （3 言語同時や遅い PC では自動で間隔が広がり，翻訳に使う時間は多くても全体の半分．休みの上限は 2 秒）
+  const LIVE_MIN_INTERVAL = 250, LIVE_MAX_REST = 2000;
+  const liveInterval = () => Math.max(LIVE_MIN_INTERVAL, Number(S.transLiveInterval) || 0);
+  const live = { busy: false, pending: null, sent: '', gen: 0, lastAt: 0, nextAt: 0, timer: null };
+  const liveOn = () => !!S.transLive && engine.translator.liveAvailable && S.trans.some(x => x && x !== 'none');
+  function liveQueue(text) {
+    if (!text || !liveOn() || text === live.sent) return;
+    live.pending = text;
+    livePump();
+  }
+  async function livePump() {
+    if (live.busy || live.pending == null) return;
+    const wait = Math.max(live.lastAt + liveInterval(), live.nextAt) - Date.now();
+    if (wait > 0) { if (!live.timer) live.timer = setTimeout(() => { live.timer = null; livePump(); }, wait); return; }
+    const text = live.pending, gen = live.gen;
+    live.pending = null; live.sent = text; live.busy = true; live.lastAt = Date.now();
+    let results = [];
+    try { results = await engine.translator.translateLive(text, S.recog, S.trans.slice()); } catch (e) { /* 途中の訳は失敗しても何もしない */ }
+    live.busy = false;
+    live.nextAt = Date.now() + Math.min(LIVE_MAX_REST, Date.now() - live.lastAt);
+    if (gen === live.gen && engine.running && !engine.muted && liveOn()) {
+      let any = false;
+      results.forEach(r => {
+        if (!r.ok || !r.text || S.trans[r.slot] !== r.lang) return;
+        showLine(r.slot + 1, '', filt(engine.filterTrans[r.slot], r.text), false); any = true;
+      });
+      if (any && engine.transTimer) stopTransTimer();   // 話している間は翻訳も消さない
+    }
+    livePump();
+  }
+  /** 途中の訳を打ち切る（確定・停止・ミュート・設定変更）．clear=true なら翻訳行に残っている途中の訳も消す */
+  function liveReset(clear) {
+    live.gen++; live.pending = null; live.sent = '';
+    clearTimeout(live.timer); live.timer = null;
+    if (clear) { const s = [1, 2, 3].filter(i => engine.shown[i].interim); if (s.length) clearLines(s, false); }
+  }
+  /** 確定後の翻訳が出せなかった行：途中の訳が残っていればそれを確定扱いにする（印が付いたまま残り続けないように） */
+  function liveSettle(slots) {
+    let any = false;
+    slots.forEach(i => { const c = engine.shown[i]; if (c.interim) { showLine(i, c.interim, '', false); any = true; } });
+    return any;
+  }
+
   async function onFinal(text) {
     const replaced = applyReplace(tidy(text));
     const shown = filt(engine.filterRecog, replaced);
     endWelcome();
+    liveReset(false);
+    const liveGenAtFinal = live.gen;
     engine.lastFinal = shown; engine.interim = '';
     showLine(0, shown, '', true);
     startSpeechTimer();
     if (S.bouyomi && window.BouyomiChanClient) { try { new BouyomiChanClient().talk(shown); } catch (e) {} }
     // 翻訳
     const targets = S.trans.slice();
-    if (!targets.some(x => x && x !== 'none')) return;
+    if (!targets.some(x => x && x !== 'none')) { liveReset(true); return; }
     const seq = ++utteranceSeq;
     setPill('#pillTrans', 'busy', t('pillTransBusy'));
     const results = await engine.translator.translateAll(replaced, S.recog, targets);
@@ -347,6 +403,7 @@
     results.forEach(r => {
       const slot = r.slot + 1;
       if (r.ok) { showLine(slot, filt(engine.filterTrans[r.slot], r.text), '', true); any = true; }
+      else if (live.gen === liveGenAtFinal && liveSettle([slot])) any = true;   // 逐次翻訳：次の発話がまだ始まっていなければ途中の訳を残す
     });
     if (any) startTransTimer();
     const bad = results.filter(r => !r.ok);
@@ -362,7 +419,7 @@
   function setRunning(on, keepTab) {
     engine.running = on;
     $('#btnStart').hidden = on; $('#btnStop').hidden = !on;
-    if (!on) { if (engine.mic) engine.mic.close(keepTab); setMicPill({ running: false, listening: false }); stopSpeechTimer(); clearTimeout(engine.transTimer); engine.transTimer = null; }
+    if (!on) { if (engine.mic) engine.mic.close(keepTab); setMicPill({ running: false, listening: false }); stopSpeechTimer(); clearTimeout(engine.transTimer); engine.transTimer = null; liveReset(true); }
     syncLoudTimer();
   }
   async function startEngine() {
@@ -514,7 +571,7 @@
     if (engine.muted === on) return;
     engine.muted = on;
     if (engine.mic) engine.mic.configure({ muted: on });
-    if (on) { engine.interim = ''; engine.lastFinal = ''; stopSpeechTimer(); clearTimeout(engine.transTimer); engine.transTimer = null; clearLines([0, 1, 2, 3], false); }
+    if (on) { engine.interim = ''; engine.lastFinal = ''; liveReset(false); stopSpeechTimer(); clearTimeout(engine.transTimer); engine.transTimer = null; clearLines([0, 1, 2, 3], false); }
     // start(track) 未対応の Chrome：認識そのものを止める／再開する
     if (engine.running && noTrack() && engine.recognizer) { if (on) engine.recognizer.stop(); else engine.recognizer.start(); }
     updateMuteUI();
@@ -605,6 +662,7 @@
     st.textContent = ok ? t('chromeApiOk') : t('chromeApiNo');
     st.className = 'status ' + (ok ? 'ok' : 'warn');
     $('#rowGas').style.opacity = (S.translationMethod === 'gas' || !ok) ? 1 : .6;
+    $('#rowTransLive').style.opacity = tr.liveAvailable ? 1 : .6;   // 逐次翻訳は Chrome 内蔵翻訳のときだけ働く
     // モデル状態バッジ
     let needDl = false;
     await Promise.all(S.trans.map(async (l, i) => {
@@ -796,6 +854,7 @@
     }
     if (path === 'recogModel' || path === 'recog') refreshLocalModelUI();
     if (/^(recog$|trans\.|translationMethod|gasKey)/.test(path)) refreshTranslatorUI();
+    if (/^(recog$|trans\.|transLive$|translationMethod)/.test(path)) liveReset(true);   // 逐次翻訳：言語や方式が変わったら途中の訳は捨てる
     if (/^(recog$|trans\.|filterOn|extraBad|extraGood)/.test(path)) rebuildFiltersDebounced();
     if (/^trans\.(\d)/.test(path)) { const k = Number(RegExp.$1); if (!S.trans[k] || S.trans[k] === 'none') clearLines([k + 1], false); }
     if (path === 'wordReplace') { rebuildReplace(); updateFilterTest(); }
