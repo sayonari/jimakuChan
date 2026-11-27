@@ -5,7 +5,11 @@
    - 途中結果を訳して翻訳行に途中結果として表示 → 確定で全文を訳し直す／同時に 1 本・最新だけ・かかった時間だけ休む／翻訳 1〜3 はそろって更新／Chrome 内蔵翻訳のときだけ（GAS は確定後のみ）
    - OBS への途中結果の間引きを行ごとに変更（showLine）
    - 回帰テスト v2/tools/promo_video/test_live_trans.mjs（翻訳はモック）ALL PASS
-2. 未実施：X での告知，README・「困ったときは」への追記，OBS 実機での見え方の確認
+2. 紹介動画（31.5 秒・音なし）を作成 → 先生が X に投稿済み．.output/2026-11-27_逐次翻訳_紹介.mp4
+   - 収録 v2/tools/promo_video/capture_live.mjs（**未コミット**）．認識は fake_sr，翻訳は実機 Chrome の内蔵翻訳で全ての途中の文を訳した結果（build/live/dict.json）を再生
+   - 実機の翻訳結果は，Chrome 拡張でページ内 JS を実行 → 127.0.0.1 の一時受け口（build/live/recv.py）へ POST して取得
+   - 表示モードに入るのは #btnDisplayMode，戻るのは Esc（ボタンは入る専用）
+3. 未実施：README・「困ったときは」への追記，OBS 実機での見え方の確認
 
 ---
 （以下は 2026-10-14 の引き継ぎ．「次にやること」「注意」は引き続き有効）
