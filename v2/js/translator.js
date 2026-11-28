@@ -77,14 +77,29 @@
       return { lang: dst, text: '', ok: false, via: 'none', error: lastErr ? (lastErr.message || String(lastErr)) : 'no-method' };
     }
 
-    /** 逐次翻訳（話している途中の文）に使えるか：PC 内で動く Chrome 内蔵翻訳のときだけ．GAS は回数制限があるので使わない */
-    get liveAvailable() { return this.method === 'chrome' && this.chromeAvailable; }
+    /** 逐次翻訳（話している途中の文）がどの方式で訳されるか：'chrome'（PC 内・回数制限なし）｜'gas'（回数制限あり）｜null（訳せない） */
+    get liveVia() {
+      if (this.method === 'chrome' && this.chromeAvailable) return 'chrome';
+      return this.gasAvailable ? 'gas' : null;
+    }
+    /** 回数制限なしで逐次翻訳できるか（Chrome 内蔵翻訳のとき） */
+    get liveAvailable() { return this.liveVia === 'chrome'; }
 
-    /** 途中結果の翻訳：Chrome 内蔵のみ・GAS へは回さない・回数に数えない・状態表示もしない（失敗は ok:false で返すだけ） */
-    async translateLive(text, src, targets) {
-      if (!this.liveAvailable || !text) return [];
-      const cSrc = this._chrome.normalizeLanguageCode(src);
+    /** 途中結果の翻訳：状態表示はしない（失敗は ok:false で返すだけ）．
+     *  Chrome 内蔵は回数に数えず，失敗しても GAS へは回さない．
+     *  GAS は回数制限があるので，利用者が注意を読んでオンにしたとき（allowGas）だけ使い，回数にも数える */
+    async translateLive(text, src, targets, allowGas) {
+      const via = this.liveVia;
+      if (!text || !via || (via === 'gas' && !allowGas)) return [];
       const active = targets.map((t, i) => ({ t, i })).filter(x => x.t && x.t !== 'none');
+      if (via === 'gas') {
+        return Promise.all(active.map(async x => {
+          if (gasNormalize(src) === gasNormalize(x.t)) return { lang: x.t, slot: x.i, text, ok: true, via: 'same' };
+          try { const out = await this._gas(text, gasNormalize(src), gasNormalize(x.t)); this.count++; return { lang: x.t, slot: x.i, text: out, ok: true, via: 'gas' }; }
+          catch (e) { return { lang: x.t, slot: x.i, text: '', ok: false, via: 'gas', error: e && e.message }; }
+        }));
+      }
+      const cSrc = this._chrome.normalizeLanguageCode(src);
       return Promise.all(active.map(async x => {
         const cDst = this._chrome.normalizeLanguageCode(x.t);
         if (cSrc === cDst || gasNormalize(src) === gasNormalize(x.t)) return { lang: x.t, slot: x.i, text, ok: true, via: 'same' };

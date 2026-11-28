@@ -198,10 +198,11 @@
         <button class="btn mini" id="btnDownloadModels" hidden data-i18n="btnDlModels">翻訳モデルをダウンロード</button>
       </div>
       <div class="row" id="rowTransLive">
-        <label class="switch"><input type="checkbox" data-bind="transLive"> <span data-i18n="transLiveOn">話している途中から翻訳を出す（逐次翻訳）</span></label>
+        <label class="switch" id="lblTransLive"><input type="checkbox" data-bind="transLive"> <span data-i18n="transLiveOn">話している途中から翻訳を出す（逐次翻訳）</span></label>
+        <label class="switch" id="lblTransLiveGas" hidden><input type="checkbox" data-bind="transLiveGas"> <span data-i18n="transLiveGasOn">話している途中から翻訳を出す（逐次翻訳・GAS は回数制限に注意）</span></label>
         <input type="number" class="sm" data-bind="transLiveInterval" min="250" step="250"> <span class="hint" data-i18n="msTransLive">ミリ秒ごとに更新（500:こまめ / 1000:普通 / 2000:ゆっくり）</span>
       </div>
-      <p class="help" data-i18n="transLiveHelp">認識が確定する前の文も訳して，翻訳の行を書き換えていきます（確定したら全文を訳し直します）．翻訳 1・2・3 は同時にそろって更新します．書き換えが速くて読みにくいときは更新の間隔を長くしてください．Chrome内蔵翻訳のときだけ働きます．</p>
+      <p class="help" data-i18n="transLiveHelp">認識が確定する前の文も訳して，翻訳の行を書き換えていきます（確定したら全文を訳し直します）．翻訳 1・2・3 は同時にそろって更新します．書き換えが速くて読みにくいときは更新の間隔を長くしてください．Google翻訳 (GAS) は 1 日の回数制限があるので最初はオフです（オンにしても更新は 2 秒に 1 回まで）．</p>
       <div class="row" id="rowGas">
         <label data-i18n="lGasKey">GAS キー</label>
         <input type="text" data-bind="gasKey" class="grow" data-i18n-ph="phGasKey" placeholder="Google Apps Script のデプロイ ID">

@@ -340,10 +340,37 @@
   // 複数言語は 1 回分をまとめて訳し，同じ瞬間にそろって書き換える（言語ごとに表示の仕方が変わらないように）．
   // 重さの抑え方：(1) 開始間隔は更新間隔以上（下限 250ms）(2) 前の翻訳にかかった時間と同じだけ休んでから次を始める
   // （3 言語同時や遅い PC では自動で間隔が広がり，翻訳に使う時間は多くても全体の半分．休みの上限は 2 秒）
-  const LIVE_MIN_INTERVAL = 250, LIVE_MAX_REST = 2000;
-  const liveInterval = () => Math.max(LIVE_MIN_INTERVAL, Number(S.transLiveInterval) || 0);
-  const live = { busy: false, pending: null, sent: '', gen: 0, lastAt: 0, nextAt: 0, timer: null };
-  const liveOn = () => !!S.transLive && engine.translator.liveAvailable && S.trans.some(x => x && x !== 'none');
+  // GAS（回数制限あり）：既定オフ（S.transLiveGas）．注意の確認を経てオンにした人だけ．回数を抑えるため開始間隔は 2 秒以上，失敗したら 30 秒休む
+  const LIVE_MIN_INTERVAL = 250, LIVE_MAX_REST = 2000, LIVE_GAS_MIN_INTERVAL = 2000, LIVE_GAS_FAIL_REST = 30000;
+  const liveVia = () => engine.translator.liveVia;
+  const liveInterval = () => Math.max(liveVia() === 'gas' ? LIVE_GAS_MIN_INTERVAL : LIVE_MIN_INTERVAL, Number(S.transLiveInterval) || 0);
+  const live = { busy: false, pending: null, sent: '', gen: 0, lastAt: 0, nextAt: 0, timer: null, holdUntil: 0, held: null, holdTimer: null, raw: {} };
+  // 読みやすさの工夫（2026-11-28）
+  // (a) 確定訳の最低表示時間：確定訳が出てからしばらく（訳の長さに応じて 1〜3 秒）は，次の文の途中の訳で上書きしない．
+  //     その間に届いた途中の訳は最新の 1 つだけ取っておき，時間が来たら出す．次の確定訳は待たずに出す
+  // (b) 途中の訳の末尾を出さない：書き換わるのはほとんど訳の末尾なので，最後の 2 語（日本語・中国語などは 4 文字）を隠して，見えている部分を安定させる
+  const LIVE_HOLD_MIN = 1000, LIVE_HOLD_MAX = 3000, LIVE_HOLD_PER_UNIT = 60, LIVE_MASK_WORDS = 2, LIVE_MASK_CHARS = 4;
+  function liveHoldMs(text) {
+    let u = 0; for (const ch of String(text || '')) u += ch.codePointAt(0) > 0x2e7f ? 2 : 1;   // 全角は 2 と数える
+    return Math.max(LIVE_HOLD_MIN, Math.min(LIVE_HOLD_MAX, u * LIVE_HOLD_PER_UNIT));
+  }
+  function liveMask(text, lang) {
+    if (/^(ja|zh|th|lo|km|my)/i.test(lang || '')) return Array.from(text).slice(0, -LIVE_MASK_CHARS).join('');   // 空白で区切らない言語
+    return text.trim().split(/\s+/).slice(0, -LIVE_MASK_WORDS).join(' ');
+  }
+  function liveShow(results) {
+    let any = false;
+    results.forEach(r => {
+      if (!r.ok || !r.text || S.trans[r.slot] !== r.lang) return;
+      const full = filt(engine.filterTrans[r.slot], r.text);
+      const part = r.via === 'same' ? full : liveMask(full, r.lang);
+      if (!part) return;                              // 隠したら何も残らない：行は今のまま
+      live.raw[r.slot + 1] = full;                    // 確定訳が出せなかったときに使う（隠していない全文）
+      showLine(r.slot + 1, '', part, false); any = true;
+    });
+    if (any && engine.transTimer) stopTransTimer();   // 話している間は翻訳も消さない
+  }
+  const liveOn = () => { const v = liveVia(); return (v === 'chrome' ? !!S.transLive : v === 'gas' ? !!S.transLiveGas : false) && S.trans.some(x => x && x !== 'none'); };
   function liveQueue(text) {
     if (!text || !liveOn() || text === live.sent) return;
     live.pending = text;
@@ -356,16 +383,23 @@
     const text = live.pending, gen = live.gen;
     live.pending = null; live.sent = text; live.busy = true; live.lastAt = Date.now();
     let results = [];
-    try { results = await engine.translator.translateLive(text, S.recog, S.trans.slice()); } catch (e) { /* 途中の訳は失敗しても何もしない */ }
+    try { results = await engine.translator.translateLive(text, S.recog, S.trans.slice(), !!S.transLiveGas); } catch (e) { /* 途中の訳は失敗しても何もしない */ }
     live.busy = false;
     live.nextAt = Date.now() + Math.min(LIVE_MAX_REST, Date.now() - live.lastAt);
+    if (results.some(r => r.via === 'gas')) {
+      updateTransCount();                                                             // GAS は途中の訳も回数に数える
+      if (results.some(r => !r.ok)) live.nextAt = Date.now() + LIVE_GAS_FAIL_REST;    // 上限・通信エラー：しばらく途中の訳を休む（確定後の翻訳は続ける）
+    }
     if (gen === live.gen && engine.running && !engine.muted && liveOn()) {
-      let any = false;
-      results.forEach(r => {
-        if (!r.ok || !r.text || S.trans[r.slot] !== r.lang) return;
-        showLine(r.slot + 1, '', filt(engine.filterTrans[r.slot], r.text), false); any = true;
-      });
-      if (any && engine.transTimer) stopTransTimer();   // 話している間は翻訳も消さない
+      const wait = live.holdUntil - Date.now();
+      if (wait > 0) {
+        // 前の文の確定訳を読む時間：最新の途中の訳だけ取っておき，時間が来たら出す（liveReset で捨てられる）
+        live.held = results;
+        if (!live.holdTimer) live.holdTimer = setTimeout(() => {
+          live.holdTimer = null; const h = live.held; live.held = null;
+          if (h && engine.running && !engine.muted && liveOn()) liveShow(h);
+        }, wait);
+      } else liveShow(results);
     }
     livePump();
   }
@@ -373,12 +407,14 @@
   function liveReset(clear) {
     live.gen++; live.pending = null; live.sent = '';
     clearTimeout(live.timer); live.timer = null;
+    live.held = null; clearTimeout(live.holdTimer); live.holdTimer = null;
+    if (clear) live.raw = {};
     if (clear) { const s = [1, 2, 3].filter(i => engine.shown[i].interim); if (s.length) clearLines(s, false); }
   }
   /** 確定後の翻訳が出せなかった行：途中の訳が残っていればそれを確定扱いにする（印が付いたまま残り続けないように） */
   function liveSettle(slots) {
     let any = false;
-    slots.forEach(i => { const c = engine.shown[i]; if (c.interim) { showLine(i, c.interim, '', false); any = true; } });
+    slots.forEach(i => { const c = engine.shown[i]; if (c.interim) { showLine(i, live.raw[i] || c.interim, '', false); any = true; } });
     return any;
   }
 
@@ -406,6 +442,7 @@
       else if (live.gen === liveGenAtFinal && liveSettle([slot])) any = true;   // 逐次翻訳：次の発話がまだ始まっていなければ途中の訳を残す
     });
     if (any) startTransTimer();
+    if (any) live.holdUntil = Date.now() + Math.max(...[1, 2, 3].map(i => liveHoldMs(engine.shown[i].text)));   // 逐次翻訳：この確定訳を読む時間を確保する
     const bad = results.filter(r => !r.ok);
     setPill('#pillTrans', bad.length ? 'err' : 'on', bad.length ? (bad[0].error || 'error') : (results[0].via === 'chrome' ? 'Chrome' : results[0].via === 'gas' ? 'GAS' : t('pillTransIdle')));
     updateTransCount();
@@ -662,7 +699,10 @@
     st.textContent = ok ? t('chromeApiOk') : t('chromeApiNo');
     st.className = 'status ' + (ok ? 'ok' : 'warn');
     $('#rowGas').style.opacity = (S.translationMethod === 'gas' || !ok) ? 1 : .6;
-    $('#rowTransLive').style.opacity = tr.liveAvailable ? 1 : .6;   // 逐次翻訳は Chrome 内蔵翻訳のときだけ働く
+    // 逐次翻訳：GAS で訳すときは別のチェック（既定オフ・注意の確認つき）を出す．Chrome 内蔵のチェックとは別々に覚える
+    const via = tr.liveVia;
+    $('#lblTransLive').hidden = via === 'gas'; $('#lblTransLiveGas').hidden = via !== 'gas';
+    $('#rowTransLive').style.opacity = via ? 1 : .6;
     // モデル状態バッジ
     let needDl = false;
     await Promise.all(S.trans.map(async (l, i) => {
@@ -843,6 +883,8 @@
   }
 
   function onSettingChanged(path, el) {
+    // GAS での逐次翻訳：回数制限の注意を読んで，それでもという人だけオンにする
+    if (path === 'transLiveGas' && S.transLiveGas && !window.confirm(t('confirmLiveGas'))) { S.transLiveGas = false; if (el) el.checked = false; }
     syncNums();
     saveSettingsDebounced();
     // 表示に関わるもの → overlay へ
@@ -854,7 +896,7 @@
     }
     if (path === 'recogModel' || path === 'recog') refreshLocalModelUI();
     if (/^(recog$|trans\.|translationMethod|gasKey)/.test(path)) refreshTranslatorUI();
-    if (/^(recog$|trans\.|transLive$|translationMethod)/.test(path)) liveReset(true);   // 逐次翻訳：言語や方式が変わったら途中の訳は捨てる
+    if (/^(recog$|trans\.|transLive$|transLiveGas$|translationMethod|gasKey)/.test(path)) liveReset(true);   // 逐次翻訳：言語や方式が変わったら途中の訳は捨てる
     if (/^(recog$|trans\.|filterOn|extraBad|extraGood)/.test(path)) rebuildFiltersDebounced();
     if (/^trans\.(\d)/.test(path)) { const k = Number(RegExp.$1); if (!S.trans[k] || S.trans[k] === 'none') clearLines([k + 1], false); }
     if (path === 'wordReplace') { rebuildReplace(); updateFilterTest(); }
@@ -1097,7 +1139,7 @@
     // 秘密のショートカット: Ctrl/Cmd+Shift+D で表示ウィンドウ
     window.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'd') { e.preventDefault(); openPopup(); } });
 
-    window.jimakuApp = { get S() { return S; }, store, engine, showLine, startEngine, stopEngine, displayConfig, overlayUrl };
+    window.jimakuApp = { get S() { return S; }, store, engine, live, showLine, startEngine, stopEngine, displayConfig, overlayUrl };
   }
 
   document.addEventListener('DOMContentLoaded', init);

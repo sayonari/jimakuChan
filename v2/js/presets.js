@@ -11,7 +11,7 @@
 (function (global) {
   'use strict';
 
-  const VERSION = '2026.11.27 20:17';   // 更新時に日付＋時刻（JST）を書き換える
+  const VERSION = '2026.11.28 19:58';   // 更新時に日付＋時刻（JST）を書き換える
   const KEY = 'jimakuChan_v2_presets';
   const KEY_UI = 'jimakuChan_v2_ui';
 
@@ -23,7 +23,8 @@
     wordBoost: '', wordBoostStrength: 5,
     // 翻訳
     trans: ['en', 'none', 'none'], translationMethod: 'chrome', gasKey: '',
-    transLive: true, transLiveInterval: 1000,   // 逐次翻訳：話している途中の文も訳して翻訳行を書き換える（既定オン・Chrome 内蔵翻訳のときだけ）
+    transLive: true, transLiveInterval: 1000,   // 逐次翻訳：話している途中の文も訳して翻訳行を書き換える（既定オン・Chrome 内蔵翻訳のとき）
+    transLiveGas: false,                        // GAS での逐次翻訳：回数制限があるので既定オフ．注意の確認を経てオンにした人だけ
     // 見た目
     theme: 'outline', anim: 'none', boxColor: 'rgba(0,0,0,0.55)', boxRadius: 12, strokeMode: 'round',
     lines: [line(), line(), line(), line()],
